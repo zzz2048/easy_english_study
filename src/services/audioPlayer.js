@@ -1,8 +1,21 @@
 // src/services/audioPlayer.js
-export const playPronunciation = (text, isIPA = false) => {
-  // 1. 停止当前所有声音
-  window.speechSynthesis.cancel();
 
+// 全局音频对象，确保每次只播放一个音频
+let currentAudio = null;
+
+export const playPronunciation = (text, isIPA = false) => {
+  // 1. 停止当前正在播放的音频
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
+  
+  // 2. 停止语音合成
+  if (window.speechSynthesis) {
+    window.speechSynthesis.cancel();
+  }
+
+  // 3. 直接使用网络音频（最可靠的方式）
   let audioUrl = '';
 
   if (isIPA) {
@@ -15,16 +28,34 @@ export const playPronunciation = (text, isIPA = false) => {
     audioUrl = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=1`;
   }
 
-  // 2. 使用 HTML5 Audio 对象播放（移动端兼容性最好）
-  const audio = new Audio(audioUrl);
-  
-  // 移动端安全锁：音频必须由用户点击触发，我们这里的 onClick 完美符合要求
-  audio.play().catch(err => {
-    console.warn("播放失败，可能是网络问题或浏览器限制", err);
+  // 4. 创建并播放音频
+  try {
+    currentAudio = new Audio(audioUrl);
     
-    // 最后的降级手段：尝试使用浏览器合成（虽然不稳，但聊胜于无）
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'en-GB';
-    window.speechSynthesis.speak(utter);
-  });
+    // 设置音频属性
+    currentAudio.crossOrigin = 'anonymous';
+    currentAudio.preload = 'auto';
+    
+    // 直接播放，不等待加载完成（移动端需要直接用户交互触发）
+    currentAudio.play().then(() => {
+      console.log('音频播放成功');
+    }).catch(err => {
+      console.warn('音频播放失败:', err);
+      
+      // 降级方案：使用浏览器语音合成
+      if ('speechSynthesis' in window) {
+        try {
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = 'en-GB';
+          utterance.rate = 0.9;
+          window.speechSynthesis.speak(utterance);
+          console.log('使用语音合成播放');
+        } catch (synthErr) {
+          console.error('语音合成也失败:', synthErr);
+        }
+      }
+    });
+  } catch (err) {
+    console.error('音频初始化失败:', err);
+  }
 };

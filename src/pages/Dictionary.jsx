@@ -13,9 +13,12 @@ export default function Dictionary() {
   const [expandedWord, setExpandedWord] = useState(null); // 当前展开的单词详情
   const [searchHistory, setSearchHistory] = useState([]); // 搜索历史
   const [showHistory, setShowHistory] = useState(false); // 显示搜索历史
-  const [searchType, setSearchType] = useState('prefix'); // 搜索类型: prefix, contains, exact
-  const [sortOption, setSortOption] = useState('word'); // 排序选项: word, frequency, length
-  const [partOfSpeech, setPartOfSpeech] = useState('all'); // 词性筛选
+  const [books, setBooks] = useState([]); // 生词本列表
+  const [showBookSelectModal, setShowBookSelectModal] = useState(false); // 是否显示生词本选择弹窗
+  const [wordToAdd, setWordToAdd] = useState(null); // 要添加的单词
+  const [showRootSelectModal, setShowRootSelectModal] = useState(false); // 是否显示词根选择弹窗
+  const [rootOptions, setRootOptions] = useState([]); // 词根选项列表
+
 
   // 1. 初始化加载左侧词根索引
   useEffect(() => {
@@ -27,6 +30,11 @@ export default function Dictionary() {
       if (data) setRootsList(data);
     };
     fetchRoots();
+    
+    // 初始化默认生词本并加载生词本列表
+    VocabStore.initializeDefaultBooks();
+    const booksList = VocabStore.getBooks();
+    setBooks(booksList);
   }, []);
 
   // 2. 搜索主逻辑：点击搜索按钮或回车时触发
@@ -74,46 +82,72 @@ export default function Dictionary() {
         .from('ecdict')
         .select('*');
 
-      // 根据搜索类型构建查询
-      switch (searchType) {
-        case 'prefix':
-          query = query.ilike('word', `${q}%`);
-          break;
-        case 'contains':
-          query = query.ilike('word', `%${q}%`);
-          break;
-        case 'exact':
-          query = query.eq('word', q);
-          break;
+      // 1. 搜索精确匹配
+      let exactQuery = supabase
+        .from('ecdict')
+        .select('*')
+        .eq('word', q);
+      
+      // 2. 搜索包含匹配（用于模糊搜索）
+      let containsQuery = supabase
+        .from('ecdict')
+        .select('*')
+        .ilike('word', `%${q}%`)
+        .neq('word', q); // 排除精确匹配的结果
+      
+      // 执行查询
+      const { data: exactData, error: exactError } = await exactQuery;
+      const { data: containsData, error: containsError } = await containsQuery;
+      
+      if (exactError || containsError) {
+        throw new Error('搜索失败');
       }
+      
+      // 处理包含匹配的结果，按照匹配类型排序
+      const processedContainsData = (containsData || []).map(item => {
+        const word = item.word.toLowerCase();
+        const query = q.toLowerCase();
+        
+        // 计算匹配分数
+        let score = 0;
+        
+        // 检查是否是前缀匹配
+        if (word.startsWith(query)) {
+          score += 3;
+        }
+        
+        // 检查是否是后缀匹配
+        if (word.endsWith(query)) {
+          score += 2;
+        }
+        
+        // 检查是否包含词根词缀
+        const matchedRoots = rootsList.filter(r => {
+          const root = r.root.replace(/\(|/g, '').toLowerCase();
+          return query.includes(root) || root.includes(query);
+        });
+        
+        if (matchedRoots.length > 0) {
+          score += 4; // 词根词缀匹配优先级较高
+        }
+        
+        // 检查匹配位置（越靠前分数越高）
+        const matchIndex = word.indexOf(query);
+        if (matchIndex !== -1) {
+          score += (10 - matchIndex) / 10; // 位置越靠前分数越高
+        }
+        
+        return { ...item, matchScore: score };
+      }).sort((a, b) => b.matchScore - a.matchScore); // 按分数降序排序
+      
+      // 合并结果：精确匹配在前，然后是排序后的包含匹配
+      const combinedData = [...(exactData || []), ...processedContainsData];
 
-      // 词性筛选
-      if (partOfSpeech !== 'all') {
-        query = query.ilike('pos', `%${partOfSpeech}%`);
-      }
-
-      // 排序选项
-      switch (sortOption) {
-        case 'word':
-          query = query.order('word', { ascending: true });
-          break;
-        case 'frequency':
-          query = query.order('frq', { ascending: false });
-          break;
-        case 'length':
-          query = query.order('length', { ascending: true });
-          break;
-      }
-
-      const { data, error } = await query.range(from, to);
-
-      if (error) throw error;
-
-      if (data) {
-        if (data.length < PAGE_SIZE) setHasMore(false);
+      if (combinedData) {
+        if (combinedData.length < PAGE_SIZE) setHasMore(false);
 
         // 核心逻辑：在本地对搜出的单词进行词根网状关联匹配
-        const processedData = data.map(item => {
+        const processedData = combinedData.map(item => {
           const word = item.word.toLowerCase();
           
           // 改进的词根词缀匹配逻辑
@@ -185,17 +219,13 @@ export default function Dictionary() {
               ✕
             </button>
             <WordCard 
-              wordData={wordObj} 
-              onSave={() => {
-                const success = VocabStore.add(wordObj);
-                if (success) {
-                  alert(`✅ 已添加 "${wordObj.word}" 到生词本`);
-                } else {
-                  alert(`💡 "${wordObj.word}" 已经在生词本里了`);
-                }
-              }} 
-              onRelatedClick={(relatedWord) => handleSearch(relatedWord)} 
-            />
+          wordData={wordObj} 
+          onSave={() => {
+            setWordToAdd(wordObj);
+            setShowBookSelectModal(true);
+          }} 
+          onRelatedClick={(relatedWord) => handleSearch(relatedWord)} 
+        />
           </div>
         ) : (
           // 列表模式：展示精简条目
@@ -224,10 +254,11 @@ export default function Dictionary() {
               LEARN MORE <span>→</span>
             </div>
           </div>
-        )}
-      </div>
-    );
-  };
+      )}
+      
+    </div>
+  );
+};
 
   return (
     <div className="flex h-full bg-[#fcfcfc] overflow-hidden">
@@ -242,7 +273,23 @@ export default function Dictionary() {
           {rootsList.map((r, i) => (
             <button 
               key={i} 
-              onClick={() => handleSearch(r.root)} 
+              onClick={() => {
+                // 分割词根列表
+                const roots = r.root.split(',').map(root => root.trim()).filter(Boolean);
+                
+                if (roots.length === 1) {
+                  // 只有一个词根，直接搜索
+                  const cleanTerm = roots[0].replace(/^-+|-+$/g, '');
+                  handleSearch(cleanTerm);
+                } else {
+                  // 多个词根，弹出选择弹窗
+                  setRootOptions(roots.map(root => ({
+                    original: root,
+                    cleaned: root.replace(/^-+|-+$/g, '')
+                  })));
+                  setShowRootSelectModal(true);
+                }
+              }} 
               className="w-full text-left px-5 py-3.5 rounded-2xl hover:bg-blue-50 transition-all mb-1 group flex flex-col"
             >
               <div className="font-black text-blue-600 group-hover:scale-105 transition-transform origin-left">{r.root}</div>
@@ -319,47 +366,7 @@ export default function Dictionary() {
               </div>
             </div>
             
-            {/* 搜索选项 */}
-            <div className="mt-4 flex flex-wrap gap-3 text-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-gray-400">搜索类型:</span>
-                <select 
-                  value={searchType}
-                  onChange={(e) => setSearchType(e.target.value)}
-                  className="px-3 py-1 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="prefix">前缀匹配</option>
-                  <option value="contains">包含匹配</option>
-                  <option value="exact">精确匹配</option>
-                </select>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-gray-400">排序:</span>
-                <select 
-                  value={sortOption}
-                  onChange={(e) => setSortOption(e.target.value)}
-                  className="px-3 py-1 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="word">按字母</option>
-                  <option value="frequency">按频率</option>
-                  <option value="length">按长度</option>
-                </select>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-gray-400">词性:</span>
-                <select 
-                  value={partOfSpeech}
-                  onChange={(e) => setPartOfSpeech(e.target.value)}
-                  className="px-3 py-1 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="all">全部</option>
-                  <option value="n">名词</option>
-                  <option value="v">动词</option>
-                  <option value="adj">形容词</option>
-                  <option value="adv">副词</option>
-                </select>
-              </div>
-            </div>
+
             
             {results.length > 0 && !loading && (
               <p className="mt-4 text-[10px] text-gray-400 font-bold uppercase tracking-widest px-2">
@@ -392,6 +399,81 @@ export default function Dictionary() {
           )}
         </div>
       </main>
+      
+      {/* 生词本选择弹窗 */}
+      {showBookSelectModal && wordToAdd && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center">
+          <div className="bg-white rounded-2xl p-8 max-w-md w-full mx-4">
+            <h3 className="text-2xl font-bold mb-6">选择生词本</h3>
+            <p className="text-gray-500 mb-6">将 "{wordToAdd.word}" 添加到：</p>
+            <div className="space-y-3">
+              {books.map(book => (
+                <button
+                  key={book.id}
+                  onClick={() => {
+                    const success = VocabStore.add(wordToAdd, [book.id]);
+                    if (success) {
+                      alert(`✅ 已添加 "${wordToAdd.word}" 到 ${book.name}`);
+                    } else {
+                      alert(`💡 "${wordToAdd.word}" 已经在 ${book.name} 里了`);
+                    }
+                    setShowBookSelectModal(false);
+                    setWordToAdd(null);
+                  }}
+                  className="w-full px-6 py-3 bg-gray-50 hover:bg-gray-100 rounded-xl text-left flex justify-between items-center transition-colors"
+                >
+                  <span>{book.name} {book.isDefault ? '(默认)' : ''}</span>
+                  <span className="text-gray-400">+</span>
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => {
+                setShowBookSelectModal(false);
+                setWordToAdd(null);
+              }}
+              className="mt-6 w-full py-3 text-gray-500 hover:text-gray-700 transition-colors"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+      
+      {/* 词根选择弹窗 */}
+      {showRootSelectModal && rootOptions.length > 0 && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center">
+          <div className="bg-white rounded-2xl p-8 max-w-md w-full mx-4">
+            <h3 className="text-2xl font-bold mb-6">选择词根</h3>
+            <p className="text-gray-500 mb-6">请选择要搜索的词根：</p>
+            <div className="space-y-3">
+              {rootOptions.map((option, index) => (
+                <button
+                  key={index}
+                  onClick={() => {
+                    handleSearch(option.cleaned);
+                    setShowRootSelectModal(false);
+                    setRootOptions([]);
+                  }}
+                  className="w-full px-6 py-3 bg-gray-50 hover:bg-gray-100 rounded-xl text-left flex justify-between items-center transition-colors"
+                >
+                  <span>{option.original} <span className="text-gray-400">(搜索: {option.cleaned})</span></span>
+                  <span className="text-gray-400">→</span>
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => {
+                setShowRootSelectModal(false);
+                setRootOptions([]);
+              }}
+              className="mt-6 w-full py-3 text-gray-500 hover:text-gray-700 transition-colors"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
