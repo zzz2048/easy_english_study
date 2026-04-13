@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 隐藏移动端底部的滚动条，但保留滚动功能，提升 PWA 的原生 App 体验 */
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.hide-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+body {
+  background-color: #f9fafb; /* 对应 tailwind 的 gray-50 */
+  /* 防止 iOS 上的弹性滚动导致的页面越界发白 */
+  overscroll-behavior-y: none; 
+}
