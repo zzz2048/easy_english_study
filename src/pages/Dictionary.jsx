@@ -262,43 +262,6 @@ export default function Dictionary() {
 
   return (
     <div className="flex h-full bg-[#fcfcfc] overflow-hidden">
-      
-      {/* 左侧词根词缀索引栏 */}
-      <aside className="hidden lg:flex flex-col w-72 border-r border-gray-100 bg-white">
-        <div className="p-8 border-b border-gray-100">
-          <h2 className="text-xs font-black text-gray-400 uppercase tracking-[0.2em]">Etymology Index</h2>
-          <p className="text-gray-900 font-bold mt-1">词根词缀分类</p>
-        </div>
-        <div className="flex-1 overflow-y-auto p-4 space-y-1 custom-scrollbar">
-          {rootsList.map((r, i) => (
-            <button 
-              key={i} 
-              onClick={() => {
-                // 分割词根列表
-                const roots = r.root.split(',').map(root => root.trim()).filter(Boolean);
-                
-                if (roots.length === 1) {
-                  // 只有一个词根，直接搜索
-                  const cleanTerm = roots[0].replace(/^-+|-+$/g, '');
-                  handleSearch(cleanTerm);
-                } else {
-                  // 多个词根，弹出选择弹窗
-                  setRootOptions(roots.map(root => ({
-                    original: root,
-                    cleaned: root.replace(/^-+|-+$/g, '')
-                  })));
-                  setShowRootSelectModal(true);
-                }
-              }} 
-              className="w-full text-left px-5 py-3.5 rounded-2xl hover:bg-blue-50 transition-all mb-1 group flex flex-col"
-            >
-              <div className="font-black text-blue-600 group-hover:scale-105 transition-transform origin-left">{r.root}</div>
-              <div className="text-[11px] text-gray-400 mt-0.5 truncate">{r.meaning}</div>
-            </button>
-          ))}
-        </div>
-      </aside>
-
       {/* 右侧主内容流 */}
       <main className="flex-1 flex flex-col min-w-0 h-full">
         
@@ -366,7 +329,39 @@ export default function Dictionary() {
               </div>
             </div>
             
-
+            {/* 词根词缀分类 - 只在搜索前显示 */}
+            {results.length === 0 && !loading && rootsList.length > 0 && (
+              <div className="mt-6 bg-white rounded-xl p-6 shadow-lg border border-gray-100">
+                <h3 className="text-sm font-bold text-gray-400 uppercase mb-4">词根词缀分类</h3>
+                <div className="flex flex-wrap gap-2 max-h-64 overflow-y-auto pr-2 custom-scrollbar">
+                  {rootsList.map((r, i) => (
+                    <button 
+                      key={i} 
+                      onClick={() => {
+                        // 分割词根列表
+                        const roots = r.root.split(',').map(root => root.trim()).filter(Boolean);
+                        
+                        if (roots.length === 1) {
+                          // 只有一个词根，直接搜索
+                          const cleanTerm = roots[0].replace(/^-+|-+$/g, '');
+                          handleSearch(cleanTerm);
+                        } else {
+                          // 多个词根，弹出选择弹窗
+                          setRootOptions(roots.map(root => ({
+                            original: root,
+                            cleaned: root.replace(/^-+|-+$/g, '')
+                          })));
+                          setShowRootSelectModal(true);
+                        }
+                      }} 
+                      className="px-4 py-2 bg-gray-50 hover:bg-blue-50 text-gray-700 hover:text-blue-600 rounded-lg text-sm font-medium transition-all border border-gray-100 hover:border-blue-200"
+                    >
+                      {r.root}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             
             {results.length > 0 && !loading && (
               <p className="mt-4 text-[10px] text-gray-400 font-bold uppercase tracking-widest px-2">

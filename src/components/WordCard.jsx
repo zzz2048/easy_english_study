@@ -40,11 +40,17 @@ export default function WordCard({ wordData, onSave, onRelatedClick }) {
           <span className="text-gray-300 italic font-serif text-lg">{wordData.pos}</span>
         </div>
         
-        <div className="flex items-center gap-4">
-          <span className="text-blue-500 font-mono text-xl">{wordData.phonetic}</span>
+        <div className="flex items-center gap-4 flex-wrap">
+          <span 
+            className="text-blue-500 font-mono text-xl sm:text-2xl font-bold whitespace-nowrap cursor-pointer hover:text-blue-700 transition-colors" 
+            style={{fontFamily: 'Arial, sans-serif'}}
+            onClick={() => playPronunciation(wordData.phonetic, true, wordData.word)}
+          >
+            {wordData.phonetic}
+          </span>
           <button 
             onClick={() => playPronunciation(wordData.word)}
-            className="w-12 h-12 bg-blue-600 text-white rounded-full flex items-center justify-center hover:bg-blue-700 shadow-lg shadow-blue-200 active:scale-90 transition-all"
+            className="w-12 h-12 bg-blue-600 text-white rounded-full flex items-center justify-center hover:bg-blue-700 shadow-lg shadow-blue-200 active:scale-90 transition-all flex-shrink-0"
           >
             ▶
           </button>

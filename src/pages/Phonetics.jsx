@@ -52,7 +52,6 @@ export default function Phonetics() {
         {data.map((item) => (
           <button
             key={item.ipa}
-            // 核心修复点：这里显式传递 true，告诉发音引擎这是音标
             onClick={() => playPronunciation(item.ipa, true)}
             className="group relative flex flex-col items-center justify-center p-4 bg-white border border-gray-100 rounded-2xl shadow-sm hover:shadow-md hover:border-blue-200 hover:-translate-y-1 active:scale-90 transition-all"
           >
