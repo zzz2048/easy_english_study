@@ -1,7 +1,8 @@
 const VOCAB_KEY = 'wordmaster_vocab';
 const BOOKS_KEY = 'wordmaster_books';
 const STATS_KEY = 'wordmaster_stats';
-const SYNC_KEY = 'wordmaster_sync_completed';
+// v2: 改为本地 JSON 数据源；老用户的 v1 标记自动失效，触发重新分拣
+const SYNC_KEY = 'wordmaster_sync_completed_v2';
 
 export const VocabStore = {
   // --- 同步状态管理 ---
@@ -64,7 +65,7 @@ export const VocabStore = {
       if (targetBookId) {
         importedWords.push({
           ...word,
-          id: `w_${Math.random().toString(36).substr(2, 9)}`,
+          id: `w_${Math.random().toString(36).slice(2, 11)}`,
           step: 0,
           nextReview: now,
           difficulty: 0.5,

@@ -1,14 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import WordCard from '../components/WordCard';
-import { supabase } from '../services/supabase';
+import { loadRoots, searchWords } from '../services/localData';
 import { VocabStore } from '../services/storage';
 
 export default function Dictionary() {
   const [searchInput, setSearchInput] = useState('');
-  const [results, setResults] = useState([]); // 存储搜索结果流
+  const [results, setResults] = useState([]); // 搜索结果列表
   const [loading, setLoading] = useState(false);
-  const [hasMore, setHasMore] = useState(true); // 无限滚动控制
   const [rootsList, setRootsList] = useState([]); // 左侧词根列表
   const [expandedWord, setExpandedWord] = useState(null); // 当前展开的单词详情
   const [searchHistory, setSearchHistory] = useState([]); // 搜索历史
@@ -22,15 +21,10 @@ export default function Dictionary() {
 
   // 1. 初始化加载左侧词根索引
   useEffect(() => {
-    const fetchRoots = async () => {
-      const { data } = await supabase
-        .from('roots')
-        .select('*')
-        .order('root', { ascending: true });
-      if (data) setRootsList(data);
-    };
-    fetchRoots();
-    
+    loadRoots()
+      .then((data) => setRootsList(data || []))
+      .catch((e) => console.error('词根加载失败:', e));
+
     // 初始化默认生词本并加载生词本列表
     VocabStore.initializeDefaultBooks();
     const booksList = VocabStore.getBooks();
@@ -41,10 +35,10 @@ export default function Dictionary() {
   const handleSearch = async (query) => {
     if (!query) return;
     const q = query.trim().toLowerCase();
-    
+    if (!q) return;
+
     setLoading(true);
     setResults([]); // 重置列表
-    setHasMore(true);
     setExpandedWord(null);
     setSearchInput(q);
 
@@ -55,8 +49,7 @@ export default function Dictionary() {
       return newHistory;
     });
 
-    // 立即执行第一次分页加载
-    await loadMore(0, q);
+    await runSearch(q);
     setLoading(false);
   };
 
@@ -68,138 +61,85 @@ export default function Dictionary() {
     }
   }, []);
 
-  // 3. 分页加载函数 (由 Virtuoso 滚动到底部时自动触发)
-  const loadMore = async (startIndex, queryOverride) => {
-    const q = queryOverride || searchInput;
+  // 3. 一次性获取搜索结果（精确匹配 + 模糊匹配，模糊匹配限制条数防止过载）
+  const RESULT_LIMIT = 200;
+  const cleanRoot = (s) => s.replace(/[()]/g, '').toLowerCase();
+
+  const runSearch = async (q) => {
     if (!q) return;
 
-    const PAGE_SIZE = 20;
-    const from = startIndex;
-    const to = from + PAGE_SIZE - 1;
-
     try {
-      let query = supabase
-        .from('ecdict')
-        .select('*');
+      const { exact, contains } = await searchWords(q, { limit: RESULT_LIMIT });
 
-      // 1. 搜索精确匹配
-      let exactQuery = supabase
-        .from('ecdict')
-        .select('*')
-        .eq('word', q);
-      
-      // 2. 搜索包含匹配（用于模糊搜索）
-      let containsQuery = supabase
-        .from('ecdict')
-        .select('*')
-        .ilike('word', `%${q}%`)
-        .neq('word', q); // 排除精确匹配的结果
-      
-      // 执行查询
-      const { data: exactData, error: exactError } = await exactQuery;
-      const { data: containsData, error: containsError } = await containsQuery;
-      
-      if (exactError || containsError) {
-        throw new Error('搜索失败');
-      }
-      
       // 处理包含匹配的结果，按照匹配类型排序
-      const processedContainsData = (containsData || []).map(item => {
+      const processedContainsData = contains.map(item => {
         const word = item.word.toLowerCase();
-        const query = q.toLowerCase();
-        
+
         // 计算匹配分数
         let score = 0;
-        
-        // 检查是否是前缀匹配
-        if (word.startsWith(query)) {
-          score += 3;
-        }
-        
-        // 检查是否是后缀匹配
-        if (word.endsWith(query)) {
-          score += 2;
-        }
-        
-        // 检查是否包含词根词缀
+        if (word.startsWith(q)) score += 3;
+        if (word.endsWith(q)) score += 2;
+
         const matchedRoots = rootsList.filter(r => {
-          const root = r.root.replace(/\(|/g, '').toLowerCase();
-          return query.includes(root) || root.includes(query);
+          const root = cleanRoot(r.root);
+          return q.includes(root) || root.includes(q);
         });
-        
-        if (matchedRoots.length > 0) {
-          score += 4; // 词根词缀匹配优先级较高
-        }
-        
-        // 检查匹配位置（越靠前分数越高）
-        const matchIndex = word.indexOf(query);
+        if (matchedRoots.length > 0) score += 4;
+
+        const matchIndex = word.indexOf(q);
         if (matchIndex !== -1) {
-          score += (10 - matchIndex) / 10; // 位置越靠前分数越高
+          score += (10 - matchIndex) / 10;
         }
-        
+
         return { ...item, matchScore: score };
-      }).sort((a, b) => b.matchScore - a.matchScore); // 按分数降序排序
-      
-      // 合并结果：精确匹配在前，然后是排序后的包含匹配
-      const combinedData = [...(exactData || []), ...processedContainsData];
+      }).sort((a, b) => b.matchScore - a.matchScore);
 
-      if (combinedData) {
-        if (combinedData.length < PAGE_SIZE) setHasMore(false);
+      // 合并结果：精确匹配在前
+      const combinedData = [...exact, ...processedContainsData];
 
-        // 核心逻辑：在本地对搜出的单词进行词根网状关联匹配
-        const processedData = combinedData.map(item => {
-          const word = item.word.toLowerCase();
-          
-          // 改进的词根词缀匹配逻辑
-          const matched = rootsList.filter(r => {
-            const root = r.root.replace(/\(|/g, '').toLowerCase();
-            // 检查单词是否包含词根，并且考虑词缀的位置
-            // 优先匹配词根在单词开头或结尾的情况
-            if (word.startsWith(root) || word.endsWith(root)) {
-              return true;
-            }
-            // 检查词根是否在单词中间
-            const index = word.indexOf(root);
-            if (index > 0) {
-              // 检查词根前后是否有有效的词缀
-              const prefix = word.substring(0, index);
-              const suffix = word.substring(index + root.length);
-              // 如果前缀或后缀是常见的词缀，则认为是有效匹配
-              const commonPrefixes = ['dis', 'un', 're', 'pre', 'mis', 'in', 'im', 'il', 'ir', 'non', 'over', 'under'];
-              const commonSuffixes = ['able', 'ible', 'ful', 'less', 'ness', 'ment', 'tion', 'sion', 'ation', 'ing', 'ed', 'en', 'ize', 'ise', 'fy', 'er', 'or', 'ist', 'ism', 'ity', 'ance', 'ence', 'ant', 'ent', 'ive', 'al', 'ial', 'ic', 'ical', 'ous', 'eous', 'ious', 'ward', 'wise', 'ly', 'ward', 'ways', 'ship', 'hood', 'dom', 'cracy', 'graphy', 'logy', 'scope', 'phone', 'meter', 'gram', 'nomy'];
-              
-              return commonPrefixes.includes(prefix) || commonSuffixes.includes(suffix);
-            }
-            return false;
-          });
-          
-          // 按匹配长度排序，优先显示更长的匹配（避免短词根匹配）
-          matched.sort((a, b) => {
-            const lenA = a.root.replace(/\(|/g, '').length;
-            const lenB = b.root.replace(/\(|/g, '').length;
-            return lenB - lenA;
-          });
-          
-          let rootInfo = null;
-          if (matched.length > 0) {
-            rootInfo = {
-              root: matched.map(r => r.root).join(' / '),
-              meaning: matched.map(r => r.meaning).join(' ; '),
-              words: [...new Set(matched.flatMap(r => r.family.split(',')))]
-            };
+      // 在本地对搜出的单词进行词根网状关联匹配
+      const commonPrefixes = ['dis', 'un', 're', 'pre', 'mis', 'in', 'im', 'il', 'ir', 'non', 'over', 'under'];
+      const commonSuffixes = ['able', 'ible', 'ful', 'less', 'ness', 'ment', 'tion', 'sion', 'ation', 'ing', 'ed', 'en', 'ize', 'ise', 'fy', 'er', 'or', 'ist', 'ism', 'ity', 'ance', 'ence', 'ant', 'ent', 'ive', 'al', 'ial', 'ic', 'ical', 'ous', 'eous', 'ious', 'ward', 'wise', 'ly', 'ways', 'ship', 'hood', 'dom', 'cracy', 'graphy', 'logy', 'scope', 'phone', 'meter', 'gram', 'nomy'];
+
+      const processedData = combinedData.map(item => {
+        const word = item.word.toLowerCase();
+
+        const matched = rootsList.filter(r => {
+          const root = cleanRoot(r.root);
+          if (!root) return false;
+          if (word.startsWith(root) || word.endsWith(root)) return true;
+          const index = word.indexOf(root);
+          if (index > 0) {
+            const prefix = word.substring(0, index);
+            const suffix = word.substring(index + root.length);
+            return commonPrefixes.includes(prefix) || commonSuffixes.includes(suffix);
           }
-
-          return { 
-            ...item, 
-            translation: item.translation?.replace(/\n/g, ' '), 
-            rootInfo 
-          };
+          return false;
         });
 
-        setResults(prev => [...prev, ...processedData]);
-      }
+        // 按词根长度降序排序，优先显示较长（更精确）的匹配
+        matched.sort((a, b) => cleanRoot(b.root).length - cleanRoot(a.root).length);
+
+        let rootInfo = null;
+        if (matched.length > 0) {
+          rootInfo = {
+            root: matched.map(r => r.root).join(' / '),
+            meaning: matched.map(r => r.meaning).join(' ; '),
+            words: [...new Set(matched.flatMap(r => (r.family || '').split(',')).map(s => s.trim()).filter(Boolean))]
+          };
+        }
+
+        return {
+          ...item,
+          translation: item.translation?.replace(/\n/g, ' '),
+          rootInfo
+        };
+      });
+
+      setResults(processedData);
     } catch (err) {
-      console.error("加载更多数据失败:", err);
+      console.error("搜索失败:", err);
+      setResults([]);
     }
   };
 
@@ -377,11 +317,10 @@ export default function Dictionary() {
             <Virtuoso
               style={{ height: '100%' }}
               data={results}
-              endReached={() => hasMore && loadMore(results.length)}
               itemContent={RowContent}
-              components={{ 
+              components={{
                 Header: () => <div className="h-4" />,
-                Footer: () => loading ? <div className="p-10 text-center text-gray-400 animate-pulse font-bold tracking-widest text-xs">LOADING MORE...</div> : <div className="h-20" />
+                Footer: () => <div className="h-20" />
               }}
             />
           ) : (

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { VocabStore } from '../services/storage';
-import { supabase } from '../services/supabase';
+import { loadVocab } from '../services/localData';
 
 export default function VocabBook() {
   const [vocab, setVocab] = useState([]);
@@ -35,26 +35,31 @@ export default function VocabBook() {
 
   const todayWords = useMemo(() => vocab.filter(v => new Date(v.nextReview) <= new Date()), [vocab]);
 
+  // Fisher-Yates 无偏洗牌
+  const shuffle = (arr) => {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+
   const autoInitData = async () => {
     if (VocabStore.isSyncCompleted()) return;
-    setSyncStatus({ active: true, progress: '正在初始化词库...' });
+    setSyncStatus({ active: true, progress: '正在加载本地词库...' });
     try {
-      for (const tag of ['cet6', 'cet4', 'ky']) {
-        setSyncStatus(s => ({ ...s, progress: `正在分拣 ${tag.toUpperCase()}...` }));
-        let from = 0; let hasMore = true;
-        while (hasMore) {
-          const { data, error } = await supabase.from('ecdict').select('word, phonetic, translation, tag').ilike('tag', `%${tag}%`).range(from, from + 999);
-          if (error) throw error;
-          if (data && data.length > 0) {
-            await VocabStore.bulkImportByPriority(data);
-            if (data.length < 1000) hasMore = false; else from += 1000;
-          } else hasMore = false;
-        }
-      }
+      const vocab = await loadVocab();
+      // bulkImportByPriority 会按 tag 自动分拣到 cet4 / cet6 / kaoyan 三个本里
+      // 一次性导入即可，本地数据已是过滤后的子集，量级 ~1.1 万
+      setSyncStatus(s => ({ ...s, progress: `正在分拣 ${vocab.length} 条词条...` }));
+      await VocabStore.bulkImportByPriority(vocab);
       VocabStore.setSyncCompleted();
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error('词库初始化失败:', e);
+    }
+    // syncStatus.active 变化会触发下面的 effect 重新加载 vocab，无需 reload
     setSyncStatus({ active: false, progress: '' });
-    window.location.reload();
   };
 
   useEffect(() => {
@@ -102,7 +107,7 @@ export default function VocabBook() {
     setUserAnswer('');
     setSelectedOption(null);
     setTestFeedback({ status: 'idle', submittedAnswer: '' });
-    setTestWords([...vocab].sort(() => Math.random() - 0.5).slice(0, 10));
+    setTestWords(shuffle(vocab).slice(0, 10));
     setIsTesting(true);
   };
 
@@ -130,8 +135,14 @@ export default function VocabBook() {
   const distractors = useMemo(() => {
     if (!isTesting || testMode !== 'multiple' || !testWords[currentTestIndex]) return [];
     const current = testWords[currentTestIndex];
-    return vocab.filter(v => v.word !== current.word).sort(() => Math.random() - 0.5).slice(0, 3).map(v => v.translation);
+    return shuffle(vocab.filter(v => v.word !== current.word)).slice(0, 3).map(v => v.translation);
   }, [isTesting, currentTestIndex, testWords, vocab]);
+
+  // 选项顺序：每题固定一次，避免反馈渲染时重新洗牌
+  const currentOptions = useMemo(() => {
+    if (!isTesting || testMode !== 'multiple' || !testWords[currentTestIndex]) return [];
+    return shuffle([testWords[currentTestIndex].translation, ...distractors]);
+  }, [isTesting, currentTestIndex, testWords, distractors, testMode]);
 
   // --- 界面渲染 ---
 
@@ -173,7 +184,7 @@ export default function VocabBook() {
 
   if (isTesting && testWords.length > 0) {
     const current = testWords[currentTestIndex];
-    const options = [current.translation, ...distractors].sort();
+    const options = currentOptions;
     const isFeedback = testFeedback.status !== 'idle';
     const isLastQuestion = currentTestIndex + 1 === testWords.length;
 
@@ -253,11 +264,13 @@ export default function VocabBook() {
   }
 
   if (testResults.length > 0 && !isTesting) {
+    const percent = testResults.length > 0 ? Math.round((testScore / testResults.length) * 100) : 0;
     return (
       <div className="h-full bg-gray-900 flex flex-col items-center justify-center p-6 text-white">
         <div className="bg-white text-gray-900 w-full max-w-md rounded-[3rem] p-10 text-center shadow-2xl">
           <h1 className="text-3xl font-black mb-4">测试得分</h1>
-          <p className="text-6xl font-black text-blue-600 mb-8">{testScore * 10}%</p>
+          <p className="text-6xl font-black text-blue-600 mb-8">{percent}%</p>
+          <p className="text-sm text-gray-500 mb-6">{testScore} / {testResults.length}</p>
           <div className="text-left mb-8 max-h-40 overflow-y-auto space-y-2">
             {testResults.map((r, i) => (
               <div key={i} className={`p-2 rounded-lg text-sm ${r.isCorrect ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
@@ -280,7 +293,17 @@ export default function VocabBook() {
               <h1 className="text-3xl font-black text-gray-900">我的生词本</h1>
               <p className="text-gray-400 text-sm mt-1">Spaced Repetition System</p>
             </div>
-            <button onClick={() => { if(window.confirm('确定清空本？')) { VocabStore.update(VocabStore.getAll().filter(w => !w.books.includes(currentBook))); setVocab([]); } }} className="text-xs font-bold text-red-300 px-3 py-1.5 rounded-lg border border-red-100 hover:bg-red-50">清空当前本</button>
+            <button onClick={() => {
+              if (!currentBook) return;
+              if (window.confirm('确定清空本？')) {
+                // 仅从当前生词本中移除引用，若单词还属于其他本则保留
+                const updated = VocabStore.getAll()
+                  .map(w => ({ ...w, books: (w.books || []).filter(id => id !== currentBook) }))
+                  .filter(w => w.books.length > 0);
+                VocabStore.update(updated);
+                setVocab([]);
+              }
+            }} className="text-xs font-bold text-red-300 px-3 py-1.5 rounded-lg border border-red-100 hover:bg-red-50">清空当前本</button>
           </div>
           
           <div className="flex flex-wrap gap-2 mb-4">

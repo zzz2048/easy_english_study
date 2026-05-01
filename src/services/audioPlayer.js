@@ -74,7 +74,7 @@ const ipaToAudioMap = {
 
 export const playPronunciation = (text, isIPA = false, word = null) => {
   // 1. 停止当前正在播放的音频
-  if (currentAudio) {
+  if (currentAudio !== null) {
     currentAudio.pause();
     currentAudio = null;
   }
@@ -97,7 +97,7 @@ export const playPronunciation = (text, isIPA = false, word = null) => {
       const audioFileName = ipaToAudioMap[text];
       if (audioFileName) {
         // 使用本地音频文件
-        audioUrl = `data/${audioFileName}`;
+        audioUrl = `data/${encodeURIComponent(audioFileName)}`;
       } else {
         // 本地音频文件不存在，使用语音合成
         if ('speechSynthesis' in window) {
